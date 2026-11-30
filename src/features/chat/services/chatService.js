@@ -264,20 +264,45 @@ async function listConversations() {
   return listFromResponse(responseData(response)).map(mapConversation)
 }
 
+// Backend mengirim first_name/last_name (tanpa `name`); field lama tetap didukung.
+function displayName(person, fallback) {
+  const fullName = [person?.first_name, person?.last_name]
+    .filter((part) => typeof part === 'string' && part.trim())
+    .map((part) => part.trim())
+    .join(' ')
+  return [person?.name, person?.full_name, fullName, person?.username]
+    .find((value) => typeof value === 'string' && value.trim())?.trim() ?? fallback
+}
+
 async function listContacts() {
   const response = await api.get('/contacts')
-  return listFromResponse(responseData(response)).map((contact) => ({
-    ...contact,
-    id: contact.user_id ?? contact.id,
-    name: contact.name ?? contact.full_name ?? contact.username ?? 'Kontak',
-    username: contact.username ?? '',
-    initials: (contact.name ?? contact.full_name ?? contact.username ?? 'K')
-      .split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
-    color: COLORS[String(contact.user_id ?? contact.id).length % COLORS.length],
-    status: contact.online || contact.is_online || contact.status === 'online'
-      ? 'online'
-      : 'offline',
-  }))
+  return listFromResponse(responseData(response)).map((contact) => {
+    const name = displayName(contact, 'Kontak')
+    return {
+      ...contact,
+      id: contact.user_id ?? contact.id,
+      name,
+      username: contact.username ?? '',
+      initials: name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
+      color: COLORS[String(contact.user_id ?? contact.id).length % COLORS.length],
+      // `status` pada kontak berisi status pertemanan (accepted), bukan presence.
+      status: contact.online === true || contact.is_online === true ? 'online' : 'offline',
+    }
+  })
+}
+
+async function removeContact(userId) {
+  const normalizedId = encodeURIComponent(String(userId ?? '').trim())
+  if (!normalizedId) throw new Error('ID pengguna wajib diisi.')
+  return api.delete(`/contacts/${normalizedId}`)
+}
+
+async function removeGroupMember(conversationId, memberId) {
+  const normalizedId = encodeURIComponent(String(memberId ?? '').trim())
+  if (!normalizedId) throw new Error('ID anggota wajib diisi.')
+  return api.delete(
+    `/conversations/${encodeURIComponent(conversationId)}/members/${normalizedId}`,
+  )
 }
 
 async function listContactRequests() {
@@ -301,7 +326,7 @@ async function listContactRequests() {
     return {
       ...request,
       id: userId ?? request.request_id ?? request.id ?? phone,
-      name: user.name ?? user.full_name ?? user.username ?? (phone || 'Pengguna'),
+      name: displayName(user, phone || 'Pengguna'),
       username: user.username ?? '',
       phone,
       direction,
@@ -507,6 +532,8 @@ export const chatService = {
   getCurrentUserId: getUserIdFromToken,
   listConversations,
   listContacts,
+  removeContact,
+  removeGroupMember,
   listContactRequests,
   listGroupInvitations,
   listGroupMembers,

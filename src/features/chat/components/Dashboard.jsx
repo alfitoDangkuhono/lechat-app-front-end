@@ -25,12 +25,52 @@ import {
   encryptDirectMessage,
   encryptGroupMessage,
   getOrFetchGroupKey,
+  getServerGroupKeyVersion,
   publishIdentity,
   rewrapGroupKeyForMember,
+  rotateGroupKey,
   saveEncryptedMessage,
   trustPeerKey,
 } from '../services/e2eeService'
 import '../../../App.css'
+
+// Snapshot anggota grup terakhir per akun (kontrak penyelarasan W3): dipakai owner
+// untuk mendeteksi anggota yang keluar sendiri ketika event realtime terlewat.
+const MEMBER_SNAPSHOT_KEY_PREFIX = 'lechat-group-member-snapshots:'
+
+function readMemberSnapshots(account) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(`${MEMBER_SNAPSHOT_KEY_PREFIX}${account}`) ?? '{}')
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeMemberSnapshot(account, conversationId, snapshot) {
+  if (!account) return
+  try {
+    const snapshots = readMemberSnapshots(account)
+    if (snapshot) {
+      snapshots[String(conversationId)] = snapshot
+    } else {
+      delete snapshots[String(conversationId)]
+    }
+    localStorage.setItem(`${MEMBER_SNAPSHOT_KEY_PREFIX}${account}`, JSON.stringify(snapshots))
+  } catch {
+    // Penyimpanan lokal tidak tersedia; deteksi cadangan dilewati.
+  }
+}
+
+function memberIdOf(member) {
+  return String(member?.user_id ?? member?.id ?? '')
+}
+
+function isOwnerOf(members, userId) {
+  return userId !== null && userId !== undefined && members.some((member) => (
+    memberIdOf(member) === String(userId) && String(member.role).toLowerCase() === 'owner'
+  ))
+}
 
 const SEND_RATE_LIMIT_MAX = 30
 const SEND_RATE_LIMIT_WINDOW_MS = 10_000
@@ -327,6 +367,10 @@ function Dashboard({ onLogout }) {
   const [identityConflict, setIdentityConflict] = useState(null)
   const [keyTrustRevision, setKeyTrustRevision] = useState(0)
   const [groupKeyRefreshRev, setGroupKeyRefreshRev] = useState(0)
+  const [pendingKeyRotations, setPendingKeyRotations] = useState(() => new Set())
+  const rotationsInFlightRef = useRef(new Set())
+  // Handler keanggotaan terbaru untuk dipakai dari effect (WS & pemuatan anggota).
+  const membershipHandlersRef = useRef(null)
   const noticeTimer = useRef(null)
   const avatarRefreshPendingRef = useRef(false)
   const socketRef = useRef(null)
@@ -359,6 +403,13 @@ function Dashboard({ onLogout }) {
   const archivedChats = chats.filter((chat) => chat.archived)
   const currentProfileInitials = profileInitials(userProfile)
   const profileAvatarUrl = userProfile?.avatar_url ?? ''
+  const currentUserId = chatService.getCurrentUserId()
+  const activeGroupMembers = groupMemberState && groupMemberState.conversationId === activeChat?.id
+    ? groupMemberState.members
+    : []
+  const currentMemberRole = activeGroupMembers
+    .find((member) => memberIdOf(member) === String(currentUserId))
+    ?.role?.toLowerCase() ?? null
 
   const requestAvatarRefresh = useCallback(() => {
     if (avatarRefreshPendingRef.current) return
@@ -545,6 +596,7 @@ function Dashboard({ onLogout }) {
     try {
       const members = await chatService.listGroupMembers(conversationId)
       setGroupMemberState({ conversationId, members, error: '', loading: false })
+      void reconcileGroupMembers(conversationId, members)
       return members
     } catch (error) {
       setGroupMemberState({
@@ -554,6 +606,247 @@ function Dashboard({ onLogout }) {
         loading: false,
       })
       return null
+    }
+  }
+
+  function setKeyRotationPending(conversationId, isPending) {
+    const convKey = String(conversationId)
+    setPendingKeyRotations((current) => {
+      if (current.has(convKey) === isPending) return current
+      const next = new Set(current)
+      if (isPending) next.add(convKey)
+      else next.delete(convKey)
+      return next
+    })
+  }
+
+  // Lupakan grup lokal: hapus cache kunci, keluarkan dari daftar, tutup chat bila terbuka.
+  async function forgetConversation(conversationId) {
+    const convKey = String(conversationId)
+    const account = currentUsernameRef.current
+    if (account) {
+      await clearGroupKeyCache(account, convKey).catch(() => {})
+      writeMemberSnapshot(account, convKey, null)
+    }
+    setKeyRotationPending(convKey, false)
+    pendingMessagesRef.current.forEach((item, clientMessageId) => {
+      if (String(item.frame.conversation_id) === convKey) pendingMessagesRef.current.delete(clientMessageId)
+    })
+    setChats((current) => current.filter((chat) => String(chat.id) !== convKey))
+    setGroupMemberState((current) => (
+      current && String(current.conversationId) === convKey ? null : current
+    ))
+    if (String(activeId) === convKey) {
+      setActiveId(null)
+      setActiveSidePanel(null)
+      setShowConversations(true)
+    }
+  }
+
+  /**
+   * Rotasi group key untuk `members` (anggota tersisa) lalu simpan snapshot.
+   * Mengembalikan versi baru, null bila grup belum E2EE, atau melempar error.
+   */
+  async function rotateGroupKeyFor(conversationId, members) {
+    const account = currentUsernameRef.current
+    const convKey = String(conversationId)
+    const version = await rotateGroupKey({
+      conversationId: convKey,
+      currentUsername: account,
+      members,
+    })
+    writeMemberSnapshot(account, convKey, {
+      ids: members.map(memberIdOf),
+      keyVersion: version ?? 0,
+    })
+    setKeyRotationPending(convKey, false)
+    return version
+  }
+
+  /**
+   * Deteksi cadangan anggota yang keluar sendiri (sampai event realtime tersedia):
+   * owner membandingkan daftar anggota dengan snapshot terakhir. Bila ada yang hilang
+   * dan versi kunci di server belum maju sejak snapshot (belum ada yang merotasi), owner merotasi.
+   */
+  async function reconcileGroupMembers(conversationId, members) {
+    const account = currentUsernameRef.current
+    const myId = chatService.getCurrentUserId()
+    const convKey = String(conversationId)
+    if (!account || myId === null || !Array.isArray(members)) return
+    if (rotationsInFlightRef.current.has(convKey)) return
+
+    const ids = members.map(memberIdOf)
+    if (!isOwnerOf(members, myId)) {
+      writeMemberSnapshot(account, convKey, { ids, keyVersion: 0 })
+      return
+    }
+
+    const previous = readMemberSnapshots(account)[convKey]
+    const departed = Array.isArray(previous?.ids)
+      ? previous.ids.filter((id) => !ids.includes(String(id)))
+      : []
+
+    rotationsInFlightRef.current.add(convKey)
+    try {
+      const serverVersion = await getServerGroupKeyVersion(convKey)
+      const alreadyRotated = serverVersion > Number(previous?.keyVersion ?? 0)
+      if (!departed.length || !serverVersion || alreadyRotated) {
+        writeMemberSnapshot(account, convKey, { ids, keyVersion: serverVersion })
+        return
+      }
+
+      try {
+        const version = await rotateGroupKeyFor(convKey, members)
+        if (version) showNotice('Anggota keluar dari grup; kunci grup diperbarui.')
+      } catch (error) {
+        // Snapshot lama dipertahankan agar rotasi dicoba lagi pada pemuatan berikutnya.
+        console.warn('Rotasi kunci grup setelah anggota keluar gagal:', error?.message ?? error)
+        setKeyRotationPending(convKey, true)
+        showNotice('Anggota keluar dari grup, tetapi kunci grup belum diperbarui. Coba lagi dari detail grup.')
+      }
+    } catch (error) {
+      console.warn('Memeriksa versi kunci grup gagal:', error?.message ?? error)
+    } finally {
+      rotationsInFlightRef.current.delete(convKey)
+    }
+  }
+
+  // Owner/admin mengeluarkan anggota → pelaku langsung merotasi kunci (kontrak W3).
+  async function removeGroupMember(member) {
+    if (!activeChat || activeChat.status !== 'group') return false
+    const conversationId = activeChat.id
+    const convKey = String(conversationId)
+    const removedId = memberIdOf(member)
+
+    rotationsInFlightRef.current.add(convKey)
+    try {
+      try {
+        await chatService.removeGroupMember(conversationId, removedId)
+      } catch (error) {
+        showNotice(error.message || 'Anggota gagal dikeluarkan.')
+        return false
+      }
+
+      const fallbackMembers = activeGroupMembers.filter((item) => memberIdOf(item) !== removedId)
+      const members = await chatService.listGroupMembers(conversationId)
+        .catch(() => fallbackMembers)
+      const remaining = members.filter((item) => memberIdOf(item) !== removedId)
+      setGroupMemberState({ conversationId, members: remaining, error: '', loading: false })
+
+      try {
+        const version = await rotateGroupKeyFor(convKey, remaining)
+        showNotice(version
+          ? 'Anggota dikeluarkan dan kunci grup diperbarui.'
+          : 'Anggota dikeluarkan.')
+      } catch (error) {
+        console.warn('Rotasi kunci grup setelah mengeluarkan anggota gagal:', error?.message ?? error)
+        setKeyRotationPending(convKey, true)
+        showNotice('Anggota dikeluarkan, tetapi kunci grup belum diperbarui. Coba lagi dari detail grup.')
+      }
+      return true
+    } finally {
+      rotationsInFlightRef.current.delete(convKey)
+    }
+  }
+
+  // Tombol "Perbarui kunci grup" setelah rotasi gagal.
+  async function retryGroupKeyRotation() {
+    if (!activeChat || activeChat.status !== 'group') return
+    const conversationId = activeChat.id
+    const convKey = String(conversationId)
+    if (rotationsInFlightRef.current.has(convKey)) return
+
+    rotationsInFlightRef.current.add(convKey)
+    try {
+      const members = await chatService.listGroupMembers(conversationId)
+      setGroupMemberState({ conversationId, members, error: '', loading: false })
+      const version = await rotateGroupKeyFor(convKey, members)
+      showNotice(version ? 'Kunci grup diperbarui.' : 'Grup ini belum memakai enkripsi end-to-end.')
+    } catch (error) {
+      showNotice(error.message || 'Kunci grup belum dapat diperbarui.')
+    } finally {
+      rotationsInFlightRef.current.delete(convKey)
+    }
+  }
+
+  // Admin/anggota keluar dari grup (owner tidak bisa keluar).
+  async function leaveGroup() {
+    if (!activeChat || activeChat.status !== 'group') return false
+    const myId = chatService.getCurrentUserId()
+    if (myId === null) {
+      showNotice('ID pengguna tidak ditemukan. Muat ulang aplikasi lalu coba lagi.')
+      return false
+    }
+    try {
+      await chatService.removeGroupMember(activeChat.id, myId)
+    } catch (error) {
+      showNotice(error.message || 'Gagal keluar dari grup.')
+      return false
+    }
+    await forgetConversation(activeChat.id)
+    showNotice('Anda keluar dari grup.')
+    return true
+  }
+
+  // Event realtime `conversation.member_removed` (kontrak W4).
+  async function handleMemberRemoved(event) {
+    const data = event.data ?? {}
+    const conversationId = event.conversation_id ?? data.conversation_id
+    const removedUserId = data.user_id
+    const removedBy = data.removed_by
+    const myId = chatService.getCurrentUserId()
+    if (!conversationId || removedUserId === undefined || removedUserId === null || myId === null) return
+
+    if (String(removedUserId) === String(myId)) {
+      await forgetConversation(conversationId)
+      if (String(removedBy) !== String(myId)) showNotice('Anda dikeluarkan dari grup.')
+      return
+    }
+
+    const convKey = String(conversationId)
+    const members = await chatService.listGroupMembers(conversationId).catch(() => null)
+    if (!members) return
+    setGroupMemberState((current) => (
+      current && String(current.conversationId) === convKey
+        ? { ...current, members, error: '', loading: false }
+        : current
+    ))
+
+    const leftVoluntarily = String(removedBy) === String(removedUserId)
+    if (!leftVoluntarily || !isOwnerOf(members, myId)) {
+      // Pelaku pengeluaran sudah merotasi; cukup perbarui snapshot.
+      await reconcileGroupMembers(conversationId, members)
+      return
+    }
+    if (rotationsInFlightRef.current.has(convKey)) return
+
+    rotationsInFlightRef.current.add(convKey)
+    try {
+      const version = await rotateGroupKeyFor(convKey, members)
+      if (version) showNotice('Anggota keluar dari grup; kunci grup diperbarui.')
+    } catch (error) {
+      console.warn('Rotasi kunci grup setelah anggota keluar gagal:', error?.message ?? error)
+      setKeyRotationPending(convKey, true)
+      showNotice('Anggota keluar dari grup, tetapi kunci grup belum diperbarui. Coba lagi dari detail grup.')
+    } finally {
+      rotationsInFlightRef.current.delete(convKey)
+    }
+  }
+
+  useEffect(() => {
+    membershipHandlersRef.current = { reconcileGroupMembers, handleMemberRemoved }
+  })
+
+  async function removeContact(contact) {
+    try {
+      await chatService.removeContact(contact.id)
+      setContacts((current) => current.filter((item) => String(item.id) !== String(contact.id)))
+      showNotice(`${contact.name} dihapus dari kontak.`)
+      return true
+    } catch (error) {
+      console.warn('Hapus kontak gagal:', error?.message ?? error)
+      showNotice('Kontak gagal dihapus.')
+      return false
     }
   }
 
@@ -633,6 +926,7 @@ function Dashboard({ onLogout }) {
             error: '',
             loading: false,
           })
+          void membershipHandlersRef.current?.reconcileGroupMembers(activeChat.id, members)
         }
       })
       .catch((error) => {
@@ -974,6 +1268,11 @@ function Dashboard({ onLogout }) {
           return
         }
 
+        if (event.type === 'conversation.member_removed') {
+          await membershipHandlersRef.current?.handleMemberRemoved(event)
+          return
+        }
+
         if (event.type === 'error') {
           showNotice(friendlyWebSocketError(event.error))
           markPendingMessagesFailed()
@@ -1185,15 +1484,31 @@ function Dashboard({ onLogout }) {
   }
 
   async function addContact(contactDetails) {
+    function refreshContactRequests() {
+      chatService.listContactRequests()
+        .then(({ incoming, outgoing }) => {
+          setContactRequests(incoming)
+          setOutgoingContactRequests(outgoing)
+        })
+        .catch((error) => showNotice(error.message || 'Status permintaan kontak gagal diperbarui.'))
+    }
+
     try {
       await chatService.requestContact(contactDetails.phone)
       setSearch('')
       showNotice('Permintaan kontak berhasil dikirim.')
-      chatService.listContactRequests()
-        .then(({ outgoing }) => setOutgoingContactRequests(outgoing))
-        .catch((error) => showNotice(error.message || 'Status permintaan kontak gagal diperbarui.'))
+      refreshContactRequests()
       return true
     } catch (error) {
+      // Kontrak penyelarasan W2: backend saat ini membalas 409 "already pending"
+      // juga untuk permintaan baru yang tersimpan → perlakukan sebagai terkirim.
+      const serverMessage = String(error.response?.data?.message ?? error.message ?? '')
+      if (error.response?.status === 409 && /pending/i.test(serverMessage)) {
+        setSearch('')
+        showNotice('Permintaan kontak sudah terkirim dan menunggu persetujuan.')
+        refreshContactRequests()
+        return true
+      }
       showNotice(error.message || 'Kontak gagal ditambahkan.')
       return false
     }
@@ -1531,6 +1846,7 @@ function Dashboard({ onLogout }) {
         groupInvitations={groupInvitations}
         onRespondToContactRequest={respondToContactRequest}
         onRespondToGroupInvitation={respondToGroupInvitation}
+        onRemoveContact={removeContact}
         onRetryLoad={retryLoadConversations}
         onRestoreChat={restoreChat}
         onClearFilter={() => {
@@ -1633,6 +1949,13 @@ function Dashboard({ onLogout }) {
               onFileAction={() => showNotice('File contoh ini belum tersedia untuk diunduh.')}
               onCall={() => showNotice('Fitur panggilan belum terhubung ke layanan.')}
               onInviteMember={inviteGroupMember}
+              currentUserId={currentUserId}
+              currentMemberRole={currentMemberRole}
+              onRemoveMember={removeGroupMember}
+              onLeaveGroup={leaveGroup}
+              needsKeyRotation={activeChat?.status === 'group'
+                && pendingKeyRotations.has(String(activeChat.id))}
+              onRetryKeyRotation={retryGroupKeyRotation}
               onNotice={showNotice}
             />
           ) : activeSidePanel === 'profile' ? (

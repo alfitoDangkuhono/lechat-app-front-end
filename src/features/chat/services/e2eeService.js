@@ -19,6 +19,26 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 const GROUP_KEY_UPLOAD_LIMIT = 10
 const GROUP_KEY_UPLOAD_WINDOW_MS = 60_000
 const GROUP_KEY_UPLOADS = []
+// Versi group key tertinggi yang diketahui per `${account}:${conversationId}`.
+// `checkedAt` hanya diisi bila versi berasal dari server (fetch tanpa key_version
+// atau publish sendiri); versi dari event/riwayat hanya menaikkan angka.
+const LATEST_GROUP_KEY_VERSIONS = new Map()
+const LATEST_GROUP_KEY_VERSION_TTL_MS = 30_000
+
+function noteGroupKeyVersion(account, conversationId, version, { authoritative = false } = {}) {
+  const numericVersion = Number(version)
+  if (!Number.isFinite(numericVersion) || numericVersion < 1) return
+  const cacheKey = `${account}:${conversationId}`
+  const current = LATEST_GROUP_KEY_VERSIONS.get(cacheKey)
+  if (authoritative) {
+    LATEST_GROUP_KEY_VERSIONS.set(cacheKey, {
+      version: Math.max(numericVersion, current?.version ?? 0),
+      checkedAt: Date.now(),
+    })
+  } else if (!current || numericVersion > current.version) {
+    LATEST_GROUP_KEY_VERSIONS.set(cacheKey, { version: numericVersion, checkedAt: 0 })
+  }
+}
 
 function assertGroupKeyUploadRateLimit() {
   const now = Date.now()
@@ -746,6 +766,7 @@ export async function clearGroupKeyCache(username, conversationId) {
   for (const key of [...GROUP_KEYS.keys()]) {
     if (key.startsWith(prefix)) GROUP_KEYS.delete(key)
   }
+  LATEST_GROUP_KEY_VERSIONS.delete(`${account}:${convId}`)
 
   const database = await openDatabase()
   try {
@@ -847,6 +868,8 @@ async function fetchAndCacheGroupKey({ account, convId, version }) {
     return null
   }
   const resolvedVersion = Number(data.key_version ?? version) || 1
+  // Tanpa key_version, backend mengembalikan versi tertinggi untuk akun ini.
+  noteGroupKeyVersion(account, convId, resolvedVersion, { authoritative: !version })
   const cacheKey = `${account}:${convId}:${resolvedVersion}`
   if (GROUP_KEYS.has(cacheKey)) return GROUP_KEYS.get(cacheKey)
 
@@ -890,10 +913,12 @@ export async function getOrFetchGroupKey({ conversationId, keyVersion = 1, curre
   const cacheKey = `${account}:${convId}:${version}`
 
   if (GROUP_KEYS.has(cacheKey)) {
+    noteGroupKeyVersion(account, convId, version)
     return GROUP_KEYS.get(cacheKey)
   }
 
   const stored = await getGroupKeyRecord(account, convId, version)
+  if (stored?.rawKey) noteGroupKeyVersion(account, convId, version)
   if (stored?.rawKey) {
     const rawBytes = fromBase64(stored.rawKey, 'stored_group_key')
     const key = await crypto.subtle.importKey(
@@ -993,6 +1018,7 @@ export async function createAndPublishGroupKey({ conversationId, keyVersion = 1,
 
   const rawBase64 = toBase64(rawKeyBytes)
   await saveGroupKeyRecord(account, convId, version, rawBase64)
+  noteGroupKeyVersion(account, convId, version, { authoritative: true })
 
   const key = await crypto.subtle.importKey(
     'raw',
@@ -1010,10 +1036,10 @@ export async function rewrapGroupKeyForMember({ conversationId, currentUsername,
   const convId = String(conversationId)
   const memberId = normalizeUserId(newUserId)
 
-  // Ambil key_version tertinggi yang sudah tersimpan lokal untuk percakapan ini.
-  const versions = await listGroupKeyVersions(account, convId)
-  if (!versions.length) return null
-  const highestVersion = Math.max(...versions)
+  // Bungkus ulang versi AKTIF (tertinggi di server), bukan sekadar yang ada di lokal.
+  const highestVersion = await resolveLatestGroupKeyVersion(account, convId)
+  if (!highestVersion) return null
+  await getOrFetchGroupKey({ conversationId: convId, keyVersion: highestVersion, currentUsername: account })
 
   const record = await getGroupKeyRecord(account, convId, highestVersion)
   if (!record?.rawKey) return null
@@ -1046,29 +1072,105 @@ export async function rewrapGroupKeyForMember({ conversationId, currentUsername,
   return { key_version: highestVersion, user_id: Number(memberId) }
 }
 
-export async function encryptGroupMessage({ text, conversationId, keyVersion = 1, fromUsername }) {
+/**
+ * Versi group key tertinggi di server untuk akun ini (0 bila grup belum E2EE /
+ * belum ada kunci yang dibungkus untuk kita). Tidak melakukan unwrap.
+ */
+export async function getServerGroupKeyVersion(conversationId) {
+  try {
+    const response = await api.get(
+      `/conversations/${encodeURIComponent(String(conversationId))}/keys/me`,
+    )
+    const data = response.data?.data ?? response.data
+    return Number(data?.key_version) || 0
+  } catch (error) {
+    if (error?.response?.status === 404) return 0
+    throw error
+  }
+}
+
+/** Versi tertinggi yang diketahui perangkat ini (tanpa request jaringan). */
+export async function getKnownGroupKeyVersion({ conversationId, currentUsername }) {
+  const account = normalizeUsername(currentUsername)
+  const convId = String(conversationId)
+  const versions = await listGroupKeyVersions(account, convId).catch(() => [])
+  const latest = LATEST_GROUP_KEY_VERSIONS.get(`${account}:${convId}`)?.version ?? 0
+  return Math.max(0, latest, ...versions)
+}
+
+/**
+ * Versi kunci yang dipakai untuk MENGIRIM pesan. Mengambil versi tertinggi dari
+ * server (di-cache singkat) agar pesan setelah rotasi memakai kunci baru.
+ * Mengembalikan null bila belum ada kunci untuk akun ini.
+ */
+async function resolveLatestGroupKeyVersion(account, convId) {
+  const cached = LATEST_GROUP_KEY_VERSIONS.get(`${account}:${convId}`)
+  if (cached && Date.now() - cached.checkedAt < LATEST_GROUP_KEY_VERSION_TTL_MS) {
+    return cached.version
+  }
+
+  try {
+    const key = await fetchAndCacheGroupKey({ account, convId, version: undefined })
+    if (!key) return null
+    return LATEST_GROUP_KEY_VERSIONS.get(`${account}:${convId}`)?.version ?? null
+  } catch (error) {
+    const status = error?.response?.status
+    if (status === 404 || status === 403) {
+      await clearGroupKeyCache(account, convId)
+      return null
+    }
+    // Gangguan jaringan: pakai versi tertinggi yang sudah diketahui bila ada.
+    const known = await getKnownGroupKeyVersion({ conversationId: convId, currentUsername: account })
+    if (known > 0) return known
+    throw error
+  }
+}
+
+/**
+ * Rotasi group key (kontrak penyelarasan W3): buat kunci baru dengan
+ * `key_version = tertinggi + 1`, bungkus HANYA untuk `members` (anggota tersisa;
+ * diri sendiri ditambahkan otomatis), lalu upload. Bila server membalas 409
+ * (versi sudah maju karena rotasi lain), ambil ulang versi tertinggi dan coba sekali lagi.
+ * Mengembalikan versi baru, atau null bila grup belum memakai E2EE.
+ */
+export async function rotateGroupKey({ conversationId, currentUsername, members = [] }) {
+  const account = normalizeUsername(currentUsername)
+  const convId = String(conversationId)
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const highestVersion = await getServerGroupKeyVersion(convId)
+    if (!highestVersion) return null
+    const nextVersion = highestVersion + 1
+    try {
+      await createAndPublishGroupKey({
+        conversationId: convId,
+        keyVersion: nextVersion,
+        currentUsername: account,
+        members,
+      })
+      return nextVersion
+    } catch (error) {
+      if (error?.response?.status === 409 && attempt === 0) continue
+      throw error
+    }
+  }
+  return null
+}
+
+export async function encryptGroupMessage({ text, conversationId, keyVersion, fromUsername }) {
   const account = normalizeUsername(fromUsername)
   const convId = String(conversationId)
-  const version = Number(keyVersion) || 1
+  // Kontrak §5/§7.2.6: selalu kirim dengan versi kunci aktif (tertinggi).
+  // Jangan menimpa versi aktif dengan kunci acak baru saat kunci belum dibungkus untuk kita.
+  const version = Number(keyVersion) || await resolveLatestGroupKeyVersion(account, convId)
 
-  let groupKey = await getOrFetchGroupKey({
-    conversationId: convId,
-    keyVersion: version,
-    currentUsername: account,
-  })
-
-  if (!groupKey) {
-    // Kontrak §4.1/§5.2: jangan menimpa versi aktif dengan kunci acak baru saat
-    // kunci belum dibungkus untuk kita. Coba ambil versi tertinggi untuk akun ini dulu.
-    groupKey = await fetchAndCacheGroupKey({ account, convId, version: undefined })
-      .catch(async (error) => {
-        if (error?.response?.status === 404 || error?.response?.status === 403) {
-          await clearGroupKeyCache(account, convId)
-          return null
-        }
-        throw error
-      })
-  }
+  const groupKey = version
+    ? await getOrFetchGroupKey({
+      conversationId: convId,
+      keyVersion: version,
+      currentUsername: account,
+    })
+    : null
 
   if (!groupKey) {
     const error = new Error(

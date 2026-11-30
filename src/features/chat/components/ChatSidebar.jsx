@@ -87,6 +87,7 @@ function ChatSidebar({
   groupInvitations,
   onRespondToContactRequest,
   onRespondToGroupInvitation,
+  onRemoveContact,
   onRetryLoad,
   onRestoreChat,
   onClearFilter,
@@ -256,6 +257,7 @@ function ChatSidebar({
             groupInvitations={groupInvitations}
             onRespondToContactRequest={onRespondToContactRequest}
             onRespondToGroupInvitation={onRespondToGroupInvitation}
+            onRemoveContact={onRemoveContact}
           />
         ) : activeView === 'archive' ? (
           <>

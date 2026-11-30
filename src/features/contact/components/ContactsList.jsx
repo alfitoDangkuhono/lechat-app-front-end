@@ -14,8 +14,27 @@ function ContactsList({
   groupInvitations,
   onRespondToContactRequest,
   onRespondToGroupInvitation,
+  onRemoveContact,
 }) {
   const [isAddFormOpen, setIsAddFormOpen] = useState(false)
+  const [removingContactId, setRemovingContactId] = useState(null)
+  const [contactPendingRemoval, setContactPendingRemoval] = useState(null)
+
+  function closeRemoveDialog() {
+    if (removingContactId === null) setContactPendingRemoval(null)
+  }
+
+  async function confirmRemoveContact() {
+    const contact = contactPendingRemoval
+    if (!contact) return
+    setRemovingContactId(String(contact.id))
+    try {
+      await onRemoveContact?.(contact)
+    } finally {
+      setRemovingContactId(null)
+      setContactPendingRemoval(null)
+    }
+  }
   const [phone, setPhone] = useState('')
   const query = search.trim().toLowerCase()
   const filteredContacts = contacts
@@ -185,24 +204,82 @@ function ContactsList({
 
       <div className="contacts-list">
         {filteredContacts.map((contact) => (
-          <button
-            className="contact-list-item"
-            key={contact.id}
-            type="button"
-            onClick={() => onSelectContact(contact)}
-          >
-            <ChatAvatar chat={contact} />
-            <span className="contact-list-copy">
-              <strong>{contact.name}</strong>
-              <small>{contact.status === 'online' ? 'Online sekarang' : 'Terakhir dilihat baru-baru ini'}</small>
-            </span>
-            <span className={`contact-presence${contact.status === 'online' ? ' is-online' : ''}`} aria-label={contact.status === 'online' ? 'Online' : 'Offline'} />
-          </button>
+          <div className="contact-list-row" key={contact.id}>
+            <button
+              className="contact-list-item"
+              type="button"
+              onClick={() => onSelectContact(contact)}
+            >
+              <ChatAvatar chat={contact} />
+              <span className="contact-list-copy">
+                <strong>{contact.name}</strong>
+                <small>{contact.status === 'online' ? 'Online sekarang' : 'Terakhir dilihat baru-baru ini'}</small>
+              </span>
+              <span className={`contact-presence${contact.status === 'online' ? ' is-online' : ''}`} aria-label={contact.status === 'online' ? 'Online' : 'Offline'} />
+            </button>
+            {onRemoveContact && (
+              <button
+                className="contact-remove-button"
+                type="button"
+                aria-label={`Hapus ${contact.name} dari kontak`}
+                disabled={removingContactId !== null}
+                onClick={() => setContactPendingRemoval(contact)}
+              >
+                {removingContactId === String(contact.id) ? 'Menghapus...' : 'Hapus'}
+              </button>
+            )}
+          </div>
         ))}
         {filteredContacts.length === 0 && (
           <p className="empty-state">{contacts.length ? 'Kontak tidak ditemukan.' : 'Belum ada kontak yang diterima.'}</p>
         )}
       </div>
+
+      {contactPendingRemoval && (
+        <div
+          className="contact-confirm-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeRemoveDialog()
+          }}
+        >
+          <section
+            className="contact-confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="contact-confirm-title"
+            aria-describedby="contact-confirm-desc"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') closeRemoveDialog()
+            }}
+          >
+            <span className="contact-confirm-icon" aria-hidden="true">!</span>
+            <h2 id="contact-confirm-title">Hapus {contactPendingRemoval.name} dari kontak?</h2>
+            <p id="contact-confirm-desc">
+              Kalian tidak lagi berteman. Riwayat chat tetap ada, tetapi kontak ini tidak bisa
+              diundang ke grup sampai kalian berteman lagi.
+            </p>
+            <div className="contact-confirm-actions">
+              <button
+                autoFocus
+                type="button"
+                disabled={removingContactId !== null}
+                onClick={closeRemoveDialog}
+              >
+                Batal
+              </button>
+              <button
+                className="contact-confirm-danger"
+                type="button"
+                disabled={removingContactId !== null}
+                onClick={confirmRemoveContact}
+              >
+                {removingContactId !== null ? 'Menghapus...' : 'Hapus kontak'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </>
   )
 }
