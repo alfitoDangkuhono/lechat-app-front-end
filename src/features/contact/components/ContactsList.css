@@ -210,6 +210,138 @@
 
 .contact-list-item:hover { background: #f3f6f2; }
 
+.contact-list-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.contact-list-row .contact-list-item { min-width: 0; flex: 1; }
+
+.contact-remove-button {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  color: #b94d45;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+  cursor: pointer;
+  background: #fdf3f2;
+  border: 1px solid #efd6d3;
+  border-radius: 7px;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.contact-remove-button:hover {
+  color: #fff;
+  background: #c4554c;
+  border-color: #c4554c;
+}
+
+.contact-remove-button:focus-visible {
+  outline: 2px solid #b94d45;
+  outline-offset: 2px;
+}
+
+.contact-remove-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.contact-remove-button:disabled:hover {
+  color: #b94d45;
+  background: #fdf3f2;
+  border-color: #efd6d3;
+}
+
+.contact-confirm-backdrop {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(31, 39, 31, 0.4);
+}
+
+.contact-confirm-dialog {
+  display: flex;
+  width: min(360px, 100%);
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 20px 18px;
+  text-align: center;
+  background: #fff;
+  border: 1px solid #e8ebe5;
+  border-radius: 15px;
+  box-shadow: 0 20px 60px rgba(27, 35, 27, 0.22);
+}
+
+.contact-confirm-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  color: #b94d45;
+  font-size: 18px;
+  font-weight: 800;
+  background: #fbe9e7;
+  border-radius: 50%;
+}
+
+.contact-confirm-dialog h2 {
+  margin: 0;
+  color: #343831;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.contact-confirm-dialog p {
+  margin: 0;
+  color: #7c8178;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.contact-confirm-actions {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.contact-confirm-actions button {
+  flex: 1;
+  min-height: 36px;
+  color: #5c6158;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid #e3e6df;
+  border-radius: 9px;
+}
+
+.contact-confirm-actions button:hover { background: #f5f6f3; }
+
+.contact-confirm-actions .contact-confirm-danger {
+  color: #fff;
+  background: #c4554c;
+  border-color: #c4554c;
+}
+
+.contact-confirm-actions .contact-confirm-danger:hover { background: #a8443c; border-color: #a8443c; }
+.contact-confirm-actions button:disabled { cursor: default; opacity: 0.6; }
+
+.contact-confirm-actions button:focus-visible {
+  outline: 2px solid #8fa891;
+  outline-offset: 2px;
+}
+
+.contact-confirm-actions .contact-confirm-danger:focus-visible { outline-color: #b94d45; }
+
 .contact-list-copy {
   display: flex;
   min-width: 0;
@@ -264,6 +396,26 @@
 .app-shell[data-theme="dark"] .add-contact-actions button[type="submit"] { color: #fff; background: #52735e; border-color: #52735e; }
 .app-shell[data-theme="dark"] .contacts-section-heading > span:last-child { color: #b8d0b9; background: #2d392e; }
 .app-shell[data-theme="dark"] .contact-list-item:hover { background: #2a332b; }
+.app-shell[data-theme="dark"] .contact-remove-button,
+.app-shell[data-theme="dark"] .contact-remove-button:disabled:hover {
+  color: #f08a80;
+  background: #352726;
+  border-color: #4a3331;
+}
+.app-shell[data-theme="dark"] .contact-remove-button:hover {
+  color: #fff;
+  background: #b9544b;
+  border-color: #b9544b;
+}
+.app-shell[data-theme="dark"] .contact-confirm-backdrop { background: rgba(4, 8, 5, 0.62); }
+.app-shell[data-theme="dark"] .contact-confirm-dialog { background: #242c25; border-color: #3a433a; }
+.app-shell[data-theme="dark"] .contact-confirm-dialog h2 { color: #e3e8e1; }
+.app-shell[data-theme="dark"] .contact-confirm-dialog p { color: #a6afa4; }
+.app-shell[data-theme="dark"] .contact-confirm-icon { color: #f08a80; background: #3d2b29; }
+.app-shell[data-theme="dark"] .contact-confirm-actions button { color: #c1c8c0; background: #1b211c; border-color: #414a42; }
+.app-shell[data-theme="dark"] .contact-confirm-actions button:hover { background: #29312a; }
+.app-shell[data-theme="dark"] .contact-confirm-actions .contact-confirm-danger { color: #fff; background: #b9544b; border-color: #b9544b; }
+.app-shell[data-theme="dark"] .contact-confirm-actions .contact-confirm-danger:hover { background: #9e463e; border-color: #9e463e; }
 .app-shell[data-theme="dark"] .contact-list-copy small { color: #9ca69b; }
 .app-shell[data-theme="dark"] .contact-presence { background: #596259; }
 .app-shell[data-theme="dark"] .contact-presence.is-online { background: #75ae80; box-shadow: 0 0 0 3px #2e3c30; }

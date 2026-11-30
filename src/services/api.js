@@ -29,6 +29,20 @@ const api = axios.create({
 
 let refreshPromise
 
+/**
+ * Ambil pesan validasi pertama dari body error backend.
+ * Backend Go mengirim `{ error: { Field: "pesan" }, message: "validation error" }`;
+ * bentuk lama `{ errors: { field: ["pesan"] } }` tetap didukung.
+ */
+export function extractValidationMessage(responseData) {
+  const fieldErrors = responseData?.errors ?? responseData?.error
+  if (typeof fieldErrors === 'string') return fieldErrors.trim() || undefined
+  if (!fieldErrors || typeof fieldErrors !== 'object') return undefined
+  return Object.values(fieldErrors)
+    .flat()
+    .find((message) => typeof message === 'string' && message.trim())
+}
+
 function notifySessionExpired() {
   clearAuthTokens()
   window.dispatchEvent(new Event('lechat:session-expired'))
@@ -94,9 +108,7 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const responseData = error.response?.data
-    const validationMessage = Object.values(responseData?.errors ?? {})
-      .flat()
-      .find((message) => typeof message === 'string')
+    const validationMessage = extractValidationMessage(responseData)
     if (typeof validationMessage === 'string') {
       error.message = validationMessage
     } else if (typeof responseData?.message === 'string') {

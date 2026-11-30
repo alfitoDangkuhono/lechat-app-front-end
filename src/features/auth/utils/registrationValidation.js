@@ -17,6 +17,10 @@ export function validateRegistration({ name, email, handphone, password, confirm
     return 'Nomor handphone hanya boleh berisi angka.'
   }
 
+  if (handphone.trim().length < 10) {
+    return 'Nomor handphone minimal 10 digit.'
+  }
+
   if (password.length < 8) {
     return 'Kata sandi harus terdiri dari minimal 8 karakter.'
   }

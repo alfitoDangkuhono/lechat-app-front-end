@@ -1,5 +1,5 @@
 import axios from 'axios'
-import api, { refreshAuthSession } from '../../../services/api'
+import api, { extractValidationMessage, refreshAuthSession } from '../../../services/api'
 import {
   clearAuthTokens,
   getAuthToken,
@@ -13,9 +13,7 @@ function toAuthError(error, fallbackMessage) {
   }
 
   const responseData = error.response?.data
-  const validationMessage = Object.values(responseData?.errors ?? {})
-    .flat()
-    .find((message) => typeof message === 'string')
+  const validationMessage = extractValidationMessage(responseData)
   const message = validationMessage
     ?? responseData?.message
     ?? fallbackMessage

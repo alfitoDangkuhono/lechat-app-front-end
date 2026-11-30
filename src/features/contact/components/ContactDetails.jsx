@@ -2,6 +2,14 @@ import { useMemo, useState } from 'react'
 import ChatAvatar from '../../chat/components/ChatAvatar'
 import ChatIcon from '../../chat/components/ChatIcon'
 
+// Izin hapus anggota mengikuti backend `RemoveMember` (kontrak penyelarasan W3).
+function canRemoveMember(actorRole, targetRole) {
+  const target = String(targetRole ?? '').toLowerCase()
+  if (actorRole === 'owner') return target === 'admin' || target === 'member'
+  if (actorRole === 'admin') return target === 'member'
+  return false
+}
+
 function ContactDetails({
   chat,
   contacts,
@@ -20,9 +28,53 @@ function ContactDetails({
   onCall,
   onInviteMember,
   onNotice,
+  currentUserId,
+  currentMemberRole,
+  onRemoveMember,
+  onLeaveGroup,
+  needsKeyRotation,
+  onRetryKeyRotation,
 }) {
   const [isInvitePickerOpen, setIsInvitePickerOpen] = useState(false)
   const [invitingUserId, setInvitingUserId] = useState(null)
+  const [membershipActionId, setMembershipActionId] = useState(null)
+  const canLeaveGroup = currentMemberRole === 'admin' || currentMemberRole === 'member'
+
+  async function removeMember(member) {
+    const confirmed = window.confirm(
+      `Keluarkan ${member.name} dari grup ${chat.name}?\n\n`
+      + 'Kunci grup akan diperbarui sehingga ia tidak dapat membaca pesan baru.',
+    )
+    if (!confirmed) return
+    setMembershipActionId(String(member.user_id ?? member.id))
+    try {
+      await onRemoveMember?.(member)
+    } finally {
+      setMembershipActionId(null)
+    }
+  }
+
+  async function leaveGroup() {
+    const confirmed = window.confirm(
+      `Keluar dari grup ${chat.name}?\n\nAnda tidak akan menerima pesan baru dari grup ini.`,
+    )
+    if (!confirmed) return
+    setMembershipActionId('self')
+    try {
+      await onLeaveGroup?.()
+    } finally {
+      setMembershipActionId(null)
+    }
+  }
+
+  async function retryKeyRotation() {
+    setMembershipActionId('rotation')
+    try {
+      await onRetryKeyRotation?.()
+    } finally {
+      setMembershipActionId(null)
+    }
+  }
   const isGroup = chat.status === 'group'
   const detailTitle = isGroup ? 'DETAIL GRUP' : 'DETAIL KONTAK'
   const panelLabel = isGroup ? `Detail grup ${chat.name}` : `Detail kontak ${chat.name}`
@@ -102,22 +154,40 @@ function ContactDetails({
             </div>
           ) : members.length > 0 ? (
             <div className="group-members-list">
-              {members.map((member) => (
-                <div className="group-member-item" key={member.user_id ?? member.id}>
-                  <ChatAvatar chat={member} />
-                  <span className="contact-list-copy">
-                    <strong>{member.name}</strong>
-                    <small>@{member.username || member.name}</small>
-                  </span>
-                  <span className={`group-member-role role-${String(member.role).toLowerCase()}`}>
-                    {member.role === 'owner'
-                      ? 'Pemilik'
-                      : member.role === 'admin'
-                        ? 'Admin'
-                        : 'Anggota'}
-                  </span>
-                </div>
-              ))}
+              {members.map((member) => {
+                const memberId = String(member.user_id ?? member.id)
+                const isSelf = currentUserId !== null
+                  && currentUserId !== undefined
+                  && memberId === String(currentUserId)
+                const showRemove = !isSelf && canRemoveMember(currentMemberRole, member.role)
+                return (
+                  <div className="group-member-item" key={memberId}>
+                    <ChatAvatar chat={member} />
+                    <span className="contact-list-copy">
+                      <strong>{member.name}{isSelf ? ' (Anda)' : ''}</strong>
+                      <small>@{member.username || member.name}</small>
+                    </span>
+                    <span className={`group-member-role role-${String(member.role).toLowerCase()}`}>
+                      {member.role === 'owner'
+                        ? 'Pemilik'
+                        : member.role === 'admin'
+                          ? 'Admin'
+                          : 'Anggota'}
+                    </span>
+                    {showRemove && (
+                      <button
+                        className="group-member-remove"
+                        type="button"
+                        aria-label={`Keluarkan ${member.name} dari grup`}
+                        disabled={membershipActionId !== null}
+                        onClick={() => removeMember(member)}
+                      >
+                        {membershipActionId === memberId ? '...' : 'Keluarkan'}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           ) : (
             <p className="group-members-status">Daftar anggota grup belum tersedia.</p>
@@ -136,6 +206,28 @@ function ContactDetails({
                 <span>Buat tautan</span>
               </button>
             </div>
+          )}
+          {needsKeyRotation && (
+            <div className="group-members-error" role="alert">
+              <span>Kunci grup belum diperbarui setelah perubahan anggota.</span>
+              <button
+                type="button"
+                disabled={membershipActionId !== null}
+                onClick={retryKeyRotation}
+              >
+                {membershipActionId === 'rotation' ? 'Memperbarui...' : 'Perbarui kunci grup'}
+              </button>
+            </div>
+          )}
+          {canLeaveGroup && (
+            <button
+              className="group-leave-button"
+              type="button"
+              disabled={membershipActionId !== null}
+              onClick={leaveGroup}
+            >
+              {membershipActionId === 'self' ? 'Keluar...' : 'Keluar dari grup'}
+            </button>
           )}
         </div>
       )}

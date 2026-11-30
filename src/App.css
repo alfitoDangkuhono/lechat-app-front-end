@@ -1644,6 +1644,42 @@
   background: #edf2ed;
 }
 
+.group-member-remove,
+.group-leave-button {
+  flex: 0 0 auto;
+  color: #b94d45;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid #efd6d3;
+  border-radius: 7px;
+}
+
+.group-member-remove {
+  padding: 4px 7px;
+  font-size: 8px;
+}
+
+.group-leave-button {
+  width: 100%;
+  min-height: 38px;
+  margin-top: 12px;
+  font-size: 10px;
+}
+
+.group-member-remove:hover,
+.group-leave-button:hover { background: #fbefee; }
+
+.group-member-remove:disabled,
+.group-leave-button:disabled { cursor: default; opacity: 0.55; }
+
+.group-member-remove:focus-visible,
+.group-leave-button:focus-visible {
+  outline: 2px solid #b94d45;
+  outline-offset: 2px;
+}
+
 .group-members-status {
   margin: 10px 0 0;
   color: #92978f;
@@ -2603,6 +2639,13 @@
   color: #c0d3c0;
   background: #2d392e;
 }
+.app-shell[data-theme="dark"] .group-member-remove,
+.app-shell[data-theme="dark"] .group-leave-button {
+  color: #f08a80;
+  border-color: #4a3331;
+}
+.app-shell[data-theme="dark"] .group-member-remove:hover,
+.app-shell[data-theme="dark"] .group-leave-button:hover { background: #352726; }
 .app-shell[data-theme="dark"] .group-members-status { color: #9ca69b; }
 .app-shell[data-theme="dark"] .group-members-error { color: #f08a80; }
 .app-shell[data-theme="dark"] .group-members-error button {
