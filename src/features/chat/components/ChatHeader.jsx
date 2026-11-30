@@ -8,7 +8,7 @@ function ChatHeader({
   onProfileClick,
   onPersonalProfileClick,
   onArchiveChat,
-  onNotice,
+  onStartCall,
   isProfileExpanded,
   isPersonalProfileExpanded,
   profileInitials,
@@ -16,6 +16,8 @@ function ChatHeader({
   onAvatarImageError,
 }) {
   const [showActions, setShowActions] = useState(false)
+  // Direct dan grup sama-sama bisa ditelepon; di grup dengan panggilan aktif tombol = gabung.
+  const canCall = Boolean(onStartCall)
 
   return (
     <header className="chat-header">
@@ -48,18 +50,22 @@ function ChatHeader({
         </span>
       </button>
       <div className="header-actions">
-        <button className="icon-button voice-call-button" type="button" aria-label="Panggilan suara" onClick={() => onNotice('Fitur panggilan belum terhubung ke layanan.')}>
-          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.4 2.8a2 2 0 0 1-.6 1.7L7.6 9.5a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 1.7-.6l2.8.4a2 2 0 0 1 1.6 2.9Z" />
-          </svg>
-        </button>
-        <button className="icon-button video-call-button" type="button" aria-label="Panggilan video" onClick={() => onNotice('Fitur panggilan video belum terhubung ke layanan.')}>
-          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="5" width="13" height="14" rx="2" />
-            <path d="m16 10 5-3v10l-5-3" />
-          </svg>
-        </button>
-        <span className="header-action-divider" />
+        {canCall && (
+          <>
+            <button className="icon-button voice-call-button" type="button" aria-label="Panggilan suara" onClick={() => onStartCall?.('audio')}>
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.4 2.8a2 2 0 0 1-.6 1.7L7.6 9.5a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 1.7-.6l2.8.4a2 2 0 0 1 1.6 2.9Z" />
+              </svg>
+            </button>
+            <button className="icon-button video-call-button" type="button" aria-label="Panggilan video" onClick={() => onStartCall?.('video')}>
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="5" width="13" height="14" rx="2" />
+                <path d="m16 10 5-3v10l-5-3" />
+              </svg>
+            </button>
+            <span className="header-action-divider" />
+          </>
+        )}
         <button
           className={`icon-button mobile-list-action${isPersonalProfileExpanded ? ' active' : ''}`}
           type="button"

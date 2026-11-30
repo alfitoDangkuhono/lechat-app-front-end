@@ -12,6 +12,7 @@ import {
   saveCachedCurrentUserProfile,
 } from '../../profile'
 import { SettingsPanel, useChatPreferences, useTheme } from '../../settings'
+import { CallScreen, isCallErrorEvent, isCallEvent, useCall } from '../../call'
 import { chatService } from '../services/chatService'
 import { connectWebSocket } from '../services/webSocketService'
 import {
@@ -395,6 +396,20 @@ function Dashboard({ onLogout }) {
   } = useChatPreferences()
   const notificationsEnabledRef = useRef(notificationsEnabled)
   const activeChat = chats.find((chat) => chat.id === activeId)
+  const callControls = useCall({
+    sendSignal: (frame) => socketRef.current?.sendSignal(frame) ?? false,
+    resolveChat: (conversationId) => chatsRef.current
+      .find((chat) => String(chat.id) === String(conversationId)),
+    getCurrentUserId: () => chatService.getCurrentUserId(),
+    getCurrentUsername: () => currentUsernameRef.current,
+    onNotice: showNotice,
+  })
+  const callHandlersRef = useRef(callControls)
+  const activeGroupCallInfo = activeChat ? callControls.groupCalls[String(activeChat.id)] : null
+  // Banner "Gabung" hanya untuk panggilan grup yang belum kita ikuti.
+  const activeGroupCall = activeGroupCallInfo && callControls.call?.id !== activeGroupCallInfo.callId
+    ? activeGroupCallInfo
+    : null
   const isLoadingOlder = activeId !== null
     && loadingOlderChatIds.has(String(activeId))
   const isLoadingChatHistory = activeId !== null
@@ -465,6 +480,23 @@ function Dashboard({ onLogout }) {
       }
     }
   }, [])
+
+  useEffect(() => {
+    callHandlersRef.current = callControls
+  })
+
+  // Helper dev untuk mencoba UI panggilan masuk selama backend sinyal belum ada:
+  // jalankan `__lechatSimulateIncomingCall('video')` di console browser.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined
+    window.__lechatSimulateIncomingCall = (media = 'audio') => {
+      const chat = chatsRef.current.find((item) => item.id === activeId)
+      callHandlersRef.current.simulateIncomingCall(chat, media)
+    }
+    return () => {
+      delete window.__lechatSimulateIncomingCall
+    }
+  }, [activeId])
 
   function showNotice(text) {
     window.clearTimeout(noticeTimer.current)
@@ -1017,6 +1049,9 @@ function Dashboard({ onLogout }) {
     const connection = connectWebSocket({
       conversationId: activeId,
       onStatus: setSocketStatus,
+      // Kirim ulang sinyal tertahan + call.media_state agar backend mengikat
+      // panggilan aktif ke socket baru ini.
+      onAuthenticated: () => callHandlersRef.current.handleSocketAuthenticated(),
       async onEvent(event) {
         if (!isCurrent) return
 
@@ -1028,6 +1063,17 @@ function Dashboard({ onLogout }) {
           && eventConversationId !== null
           && String(eventConversationId) === String(activeId)
           && !(window.matchMedia('(max-width: 760px)').matches && showConversationsRef.current)
+
+        // Harus sebelum handler `error` umum, yang menandai pesan pending gagal.
+        if (isCallErrorEvent(event)) {
+          callHandlersRef.current.handleCallError(event)
+          return
+        }
+
+        if (isCallEvent(event)) {
+          await callHandlersRef.current.handleSignal(event)
+          return
+        }
 
         if (event.type === 'conversation.history') {
           if (!activeId) return
@@ -1869,6 +1915,9 @@ function Dashboard({ onLogout }) {
         onProfileClick={() => setActiveSidePanel((panel) => panel === 'contact' ? null : 'contact')}
         onPersonalProfileClick={togglePersonalProfile}
         onArchiveChat={() => activeChat && archiveChat(activeChat.id)}
+        onStartCall={(media) => callControls.startCall(activeChat, media)}
+        activeGroupCall={activeGroupCall}
+        onJoinGroupCall={() => callControls.joinGroupCall(activeChat)}
         onNotice={showNotice}
         readReceiptsEnabled={readReceiptsEnabled}
         socketStatus={socketStatus}
@@ -2009,6 +2058,22 @@ function Dashboard({ onLogout }) {
       {isMediaOpen && (
         <MediaGallery onClose={() => setIsMediaOpen(false)} />
       )}
+      <CallScreen
+        call={callControls.call}
+        localStream={callControls.localStream}
+        remoteStream={callControls.remoteStream}
+        remoteStreams={callControls.remoteStreams}
+        selfInitials={currentProfileInitials}
+        isMuted={callControls.isMuted}
+        isCameraOff={callControls.isCameraOff}
+        isSimulated={callControls.isSimulated}
+        onAccept={callControls.acceptCall}
+        onReject={callControls.rejectCall}
+        onEnd={callControls.endCall}
+        onToggleMute={callControls.toggleMute}
+        onToggleCamera={callControls.toggleCamera}
+        onMinimizeChange={callControls.setMinimized}
+      />
     </main>
   )
 }
