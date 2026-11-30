@@ -14,10 +14,11 @@ function getWebSocketUrl() {
   return apiUrl.toString()
 }
 
-export function connectWebSocket({ conversationId, onEvent, onEventError, onStatus }) {
+export function connectWebSocket({ conversationId, onEvent, onEventError, onStatus, onAuthenticated }) {
   let socket = null
   let disposed = false
   let joined = false
+  let authenticated = false
   let retryCount = 0
   let retryTimer = null
   const connection = {
@@ -26,9 +27,17 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
       socket.send(JSON.stringify(frame))
       return true
     },
+    // Sinyal panggilan (call.*) tidak terikat ke percakapan yang sedang dibuka,
+    // jadi cukup menunggu auth.ok tanpa harus conversation.join.
+    sendSignal(frame) {
+      if (!authenticated || socket?.readyState !== WebSocket.OPEN) return false
+      socket.send(JSON.stringify(frame))
+      return true
+    },
     disconnect() {
       disposed = true
       joined = false
+      authenticated = false
       window.clearTimeout(retryTimer)
       if (socket) {
         socket.onclose = null
@@ -64,6 +73,7 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
     }
 
     joined = false
+    authenticated = false
     onStatus?.('connecting')
     try {
       socket = new WebSocket(getWebSocketUrl())
@@ -91,6 +101,8 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
       }
 
       if (event.type === 'auth.ok') {
+        authenticated = true
+        onAuthenticated?.()
         if (conversationId) {
           onStatus?.('joining')
           socket.send(JSON.stringify({
@@ -122,6 +134,7 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
     socket.onclose = () => {
       if (disposed) return
       joined = false
+      authenticated = false
       onStatus?.('disconnected')
       scheduleReconnect()
     }

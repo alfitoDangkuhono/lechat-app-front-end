@@ -3,6 +3,7 @@ import EmojiPicker from 'emoji-picker-react'
 import ChatAvatar from './ChatAvatar'
 import ChatHeader from './ChatHeader'
 import ChatIcon from './ChatIcon'
+import { GroupCallBanner } from '../../call'
 
 function ChatWindow({
   chat,
@@ -12,6 +13,9 @@ function ChatWindow({
   onProfileClick,
   onPersonalProfileClick,
   onArchiveChat,
+  onStartCall,
+  activeGroupCall,
+  onJoinGroupCall,
   onNotice,
   readReceiptsEnabled,
   isProfileExpanded,
@@ -147,13 +151,15 @@ function ChatWindow({
         onProfileClick={onProfileClick}
         onPersonalProfileClick={onPersonalProfileClick}
         onArchiveChat={onArchiveChat}
-        onNotice={onNotice}
+        onStartCall={onStartCall}
         isProfileExpanded={isProfileExpanded}
         isPersonalProfileExpanded={isPersonalProfileExpanded}
         profileInitials={profileInitials}
         profileAvatarUrl={profileAvatarUrl}
         onAvatarImageError={onAvatarImageError}
       />
+
+      <GroupCallBanner groupCall={activeGroupCall} onJoin={onJoinGroupCall} />
 
       {securityWarning && (
         <div className="chat-security-banner is-warning" role="alert">
