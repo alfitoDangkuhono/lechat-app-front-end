@@ -12,7 +12,12 @@ const DEFAULT_API_BASE_URL = 'http://localhost:8989/api/v1'
 export function apiBaseUrl(
   baseUrl = import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL,
 ) {
-  const normalizedBaseUrl = (baseUrl.trim() || DEFAULT_API_BASE_URL).replace(/\/+$/, '')
+  let normalizedBaseUrl = (baseUrl.trim() || DEFAULT_API_BASE_URL).replace(/\/+$/, '')
+
+  // Path relatif (mis. "/api/v1" saat proxy dev HTTPS) diubah jadi URL absolut origin halaman.
+  if (normalizedBaseUrl.startsWith('/') && globalThis.location?.origin) {
+    normalizedBaseUrl = `${globalThis.location.origin}${normalizedBaseUrl}`
+  }
 
   return normalizedBaseUrl.endsWith('/api/v1')
     ? normalizedBaseUrl
