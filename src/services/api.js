@@ -5,6 +5,7 @@ import {
   getRefreshToken,
   saveAuthTokens,
 } from '../features/auth/services/authTokenService'
+import { endSession, SESSION_END_REASONS } from '../features/auth/services/sessionEvents'
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8989/api/v1'
 
@@ -27,7 +28,24 @@ const api = axios.create({
   },
 })
 
+/**
+ * Klien untuk endpoint publik penautan perangkat (`/device-links`). Sengaja
+ * terpisah dari `api` agar interceptor tidak pernah menempelkan
+ * `Authorization` dan tidak mencoba refresh token (kontrak QR link §5.3).
+ */
+export const publicApi = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    Accept: 'application/json',
+  },
+})
+
 let refreshPromise
+
+export function isSessionRevokedResponse(responseData) {
+  const message = responseData?.message ?? responseData?.error
+  return typeof message === 'string' && message.trim().toLowerCase() === 'session revoked'
+}
 
 /**
  * Ambil pesan validasi pertama dari body error backend.
@@ -43,9 +61,11 @@ export function extractValidationMessage(responseData) {
     .find((message) => typeof message === 'string' && message.trim())
 }
 
-function notifySessionExpired() {
+function notifySessionExpired(responseData) {
   clearAuthTokens()
-  window.dispatchEvent(new Event('lechat:session-expired'))
+  endSession(isSessionRevokedResponse(responseData)
+    ? SESSION_END_REASONS.REMOVED_BY_PRIMARY
+    : SESSION_END_REASONS.EXPIRED)
 }
 
 function refreshSession(refreshToken = getRefreshToken()) {
@@ -76,7 +96,7 @@ function refreshSession(refreshToken = getRefreshToken()) {
       })
       .catch((error) => {
         if ([401, 419].includes(error.response?.status)) {
-          notifySessionExpired()
+          notifySessionExpired(error.response?.data)
         }
         throw error
       })
@@ -129,8 +149,14 @@ api.interceptors.response.use(
       return Promise.reject(error)
     }
 
+    // Sesi dicabut dari HP: refresh pasti ditolak juga, langsung akhiri.
+    if (isSessionRevokedResponse(responseData)) {
+      notifySessionExpired(responseData)
+      return Promise.reject(error)
+    }
+
     if (request._retry || !getRefreshToken()) {
-      notifySessionExpired()
+      notifySessionExpired(responseData)
       return Promise.reject(error)
     }
 

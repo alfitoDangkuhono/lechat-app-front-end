@@ -520,55 +520,10 @@
   font-style: italic;
 }
 
-.identity-conflict-banner {
-  position: fixed;
-  top: 16px;
-  left: 50%;
-  z-index: 60;
-  display: flex;
-  max-width: min(92vw, 680px);
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 16px;
-  padding: 14px 18px;
-  color: #754d14;
-  background: #fff7e6;
-  border: 1px solid #f0dfb8;
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  font-size: 12px;
-  transform: translateX(-50%);
-}
 
-.identity-conflict-copy {
-  display: flex;
-  flex: 1 1 320px;
-  flex-direction: column;
-  gap: 4px;
-}
 
-.identity-conflict-banner button {
-  padding: 7px 12px;
-  color: inherit;
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 8px;
-  cursor: pointer;
-  font: inherit;
-  white-space: nowrap;
-}
 
-.identity-conflict-banner button.identity-conflict-primary {
-  color: #fff;
-  background: #b0762a;
-  border-color: #b0762a;
-}
 
-.app-shell[data-theme="dark"] .identity-conflict-banner {
-  color: #e8c88a;
-  background: #3a2f1b;
-  border-color: #5a4a26;
-}
 
 .message-failed-label {
   color: #c0392b;

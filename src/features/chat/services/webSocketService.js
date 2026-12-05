@@ -1,6 +1,16 @@
 import { API_BASE_URL } from '../../../services/api'
 import { checkLogin } from '../../auth/services/authService'
 import { getAuthToken } from '../../auth/services/authTokenService'
+import { endSession, SESSION_END_REASONS } from '../../auth/services/sessionEvents'
+
+// Server menutup socket dengan kode ini setelah mengirim `session.revoked` (§4.5).
+const SESSION_REVOKED_CLOSE_CODE = 4001
+const KNOWN_REVOKE_REASONS = new Set(Object.values(SESSION_END_REASONS))
+
+function revokeReason(event) {
+  const reason = event?.data?.reason ?? event?.reason
+  return KNOWN_REVOKE_REASONS.has(reason) ? reason : SESSION_END_REASONS.REMOVED_BY_PRIMARY
+}
 
 const connections = new Set()
 
@@ -100,6 +110,14 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
         return
       }
 
+      if (event.type === 'session.revoked') {
+        // Sesi perangkat ini dicabut (dikeluarkan dari HP / kunci berubah / logout).
+        connection.disconnect()
+        onStatus?.('auth-error')
+        endSession(revokeReason(event))
+        return
+      }
+
       if (event.type === 'auth.ok') {
         authenticated = true
         onAuthenticated?.()
@@ -131,8 +149,14 @@ export function connectWebSocket({ conversationId, onEvent, onEventError, onStat
       if (!disposed) onStatus?.('error')
     }
 
-    socket.onclose = () => {
+    socket.onclose = (closeEvent) => {
       if (disposed) return
+      if (closeEvent?.code === SESSION_REVOKED_CLOSE_CODE) {
+        connection.disconnect()
+        onStatus?.('auth-error')
+        endSession(SESSION_END_REASONS.REMOVED_BY_PRIMARY)
+        return
+      }
       joined = false
       authenticated = false
       onStatus?.('disconnected')
