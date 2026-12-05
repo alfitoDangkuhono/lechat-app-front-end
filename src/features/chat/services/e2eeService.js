@@ -1,5 +1,6 @@
 import api from '../../../services/api'
 import { getAuthToken } from '../../auth/services/authTokenService'
+import { endSession, SESSION_END_REASONS } from '../../auth/services/sessionEvents'
 
 const DATABASE_NAME = 'lechat-e2ee'
 const DATABASE_VERSION = 2
@@ -8,8 +9,9 @@ const TRUST_STORE = 'trustedPeerKeys'
 const MESSAGE_STORE = 'encryptedMessages'
 const GROUP_KEY_STORE = 'groupKeys'
 const IDENTITY_PROMISES = new Map()
-const PUBLISHED_IDENTITY_PROMISES = new Map()
-const IDENTITY_CONFLICTS = new Map()
+// Penanda identity yang diterima dari HP lewat QR (kontrak QR link §3.3/§5.6).
+// Identity tanpa penanda ini dibuat oleh web versi lama dan tidak dipakai lagi.
+const LINKED_IDENTITY_SOURCE = 'linked'
 const SESSION_KEYS = new Map()
 const GROUP_KEYS = new Map()
 const PEER_KEY_STATUS_CACHE = new Map()
@@ -162,6 +164,20 @@ function validatePublicKey(publicKey) {
   return raw
 }
 
+function toBase64Url(bytes) {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function identityMissingError() {
+  const error = new Error('Data kunci di browser ini hilang. Tautkan ulang dari HP kamu.')
+  error.code = 'identity_missing'
+  return error
+}
+
+/**
+ * Identity E2EE milik akun ini. Web tidak pernah membuat identity sendiri
+ * (kontrak QR link §5.4): identity hanya berasal dari HP lewat penautan.
+ */
 async function getIdentity(username) {
   const account = normalizeUsername(username)
   if (IDENTITY_PROMISES.has(account)) return IDENTITY_PROMISES.get(account)
@@ -169,37 +185,16 @@ async function getIdentity(username) {
   const pending = (async () => {
     const database = await openDatabase()
     try {
-      const readTransaction = database.transaction(IDENTITY_STORE, 'readonly')
-      const saved = await requestResult(readTransaction.objectStore(IDENTITY_STORE).get(account))
-      if (saved?.privateKey && saved?.publicKey) return saved
-
-      const pair = await crypto.subtle.generateKey(
-        { name: 'ECDH', namedCurve: 'P-256' },
-        false,
-        ['deriveBits'],
-      )
-      const publicKey = toBase64(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)))
-      const record = {
-        username: account,
-        privateKey: pair.privateKey,
-        publicKey: pair.publicKey,
-        publicKeyBase64: publicKey,
-        createdAt: Date.now(),
+      const transaction = database.transaction(IDENTITY_STORE, 'readonly')
+      const saved = await requestResult(transaction.objectStore(IDENTITY_STORE).get(account))
+      if (saved?.privateKey && saved?.publicKey && saved.source === LINKED_IDENTITY_SOURCE) {
+        return saved
       }
-
-      const transaction = database.transaction(IDENTITY_STORE, 'readwrite')
-      const store = transaction.objectStore(IDENTITY_STORE)
-      const existing = await requestResult(store.get(account))
-      if (existing?.privateKey && existing?.publicKey) {
-        await transactionResult(transaction)
-        return existing
-      }
-      store.put(record)
-      await transactionResult(transaction)
-      return record
     } finally {
       database.close()
     }
+    endSession(SESSION_END_REASONS.IDENTITY_MISSING)
+    throw identityMissingError()
   })()
 
   IDENTITY_PROMISES.set(account, pending)
@@ -221,38 +216,11 @@ async function fetchServerPublicKey() {
   }
 }
 
-export async function ensureIdentityPublished(username) {
-  const account = normalizeUsername(username)
-  if (IDENTITY_CONFLICTS.has(account)) {
-    throw IDENTITY_CONFLICTS.get(account)
-  }
-  if (PUBLISHED_IDENTITY_PROMISES.has(account)) {
-    return PUBLISHED_IDENTITY_PROMISES.get(account)
-  }
-
-  const pending = getIdentity(account)
-    .then(async (identity) => {
-      const serverKey = await fetchServerPublicKey()
-      if (serverKey === identity.publicKeyBase64) return identity
-      if (serverKey === null || serverKey === undefined) {
-        await api.put('/keys/me', { public_key: identity.publicKeyBase64 })
-        return identity
-      }
-      const error = new Error(`Kunci akun ${account} terakhir diubah dari perangkat lain. Konfirmasi untuk menggunakan kunci perangkat ini.`)
-      error.code = 'identity_conflict'
-      error.serverKey = serverKey
-      IDENTITY_CONFLICTS.set(account, error)
-      throw error
-    })
-  PUBLISHED_IDENTITY_PROMISES.set(account, pending)
-  try {
-    return await pending
-  } catch (error) {
-    PUBLISHED_IDENTITY_PROMISES.delete(account)
-    throw error
-  }
-}
-
+/**
+ * Verifikasi saja (kontrak QR link §5.4): bila public key di server berbeda
+ * dengan kunci lokal, HP sudah mengganti identity → pemanggil wajib logout.
+ * Web tidak pernah memanggil `PUT /keys/me`.
+ */
 export async function checkIdentityStatus(username) {
   const account = normalizeUsername(username)
   const identity = await getIdentity(account)
@@ -263,19 +231,196 @@ export async function checkIdentityStatus(username) {
   if (serverKey === identity.publicKeyBase64) {
     return { username: account, profileAvailable: true, synced: true }
   }
-  if (serverKey === null) {
-    await api.put('/keys/me', { public_key: identity.publicKeyBase64 }).catch(() => {})
-    return { username: account, profileAvailable: true, synced: true, uploaded: true }
-  }
-  return { username: account, profileAvailable: true, conflict: true, serverKey }
+  return { username: account, profileAvailable: true, mismatch: true, serverKey }
 }
 
-export async function publishIdentity(username) {
+/**
+ * Pastikan skalar privat `privateKey` memang pasangan `publicKeyRaw` dengan
+ * ECDH uji dua arah memakai kunci acak sementara (kontrak QR link §3.3 langkah 3).
+ */
+async function assertIdentityKeyPair(privateKey, publicKeyRaw) {
+  const probe = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits'],
+  )
+  const identityPublic = await crypto.subtle.importKey(
+    'raw',
+    publicKeyRaw,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    [],
+  )
+  const fromIdentity = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: probe.publicKey },
+    privateKey,
+    256,
+  ))
+  const fromProbe = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: identityPublic },
+    probe.privateKey,
+    256,
+  ))
+  let difference = fromIdentity.length ^ fromProbe.length
+  for (let index = 0; index < fromIdentity.length; index += 1) {
+    difference |= fromIdentity[index] ^ fromProbe[index]
+  }
+  if (difference !== 0) {
+    const error = new Error('Kunci dari HP tidak konsisten.')
+    error.code = 'bundle_invalid'
+    throw error
+  }
+}
+
+/**
+ * Simpan identity yang diterima dari HP (kontrak QR link §3.3 langkah 2, 3, 5).
+ * `d` = skalar privat base64url 32 byte, `publicKey` = raw 65 byte base64 standar.
+ */
+export async function importLinkedIdentity({ username, d, publicKey, createdAt }) {
   const account = normalizeUsername(username)
-  const identity = await getIdentity(account)
-  await api.put('/keys/me', { public_key: identity.publicKeyBase64 })
-  IDENTITY_CONFLICTS.delete(account)
-  PUBLISHED_IDENTITY_PROMISES.delete(account)
+  let publicKeyRaw
+  let privateKey
+  try {
+    publicKeyRaw = validatePublicKey(publicKey)
+    if (typeof d !== 'string' || fromBase64(d, 'private_key_d').length !== 32) {
+      throw new Error('Skalar privat identity harus 32 byte.')
+    }
+    privateKey = await crypto.subtle.importKey(
+      'jwk',
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        d: toBase64Url(fromBase64(d, 'private_key_d')),
+        x: toBase64Url(publicKeyRaw.subarray(1, 33)),
+        y: toBase64Url(publicKeyRaw.subarray(33, 65)),
+        ext: false,
+      },
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits'],
+    )
+  } catch (error) {
+    const wrapped = new Error('Kunci dari HP tidak valid.', { cause: error })
+    wrapped.code = 'bundle_invalid'
+    throw wrapped
+  }
+  await assertIdentityKeyPair(privateKey, publicKeyRaw)
+
+  const publicKeyObject = await crypto.subtle.importKey(
+    'raw',
+    publicKeyRaw,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    [],
+  )
+  // `createdAt` disimpan sebagai epoch ms agar deteksi `key_mismatch`
+  // di decryptDirectMessage tetap bekerja.
+  const parsedCreatedAt = Date.parse(createdAt ?? '')
+  const record = {
+    username: account,
+    privateKey,
+    publicKey: publicKeyObject,
+    publicKeyBase64: toBase64(publicKeyRaw),
+    createdAt: Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : Date.now(),
+    source: LINKED_IDENTITY_SOURCE,
+  }
+
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction(IDENTITY_STORE, 'readwrite')
+    transaction.objectStore(IDENTITY_STORE).put(record)
+    await transactionResult(transaction)
+  } finally {
+    database.close()
+  }
+  IDENTITY_PROMISES.delete(account)
+  return { username: account, publicKeyBase64: record.publicKeyBase64 }
+}
+
+/**
+ * Isi `trustedPeerKeys` dari bundle penautan (kontrak QR link §3.2/§5.4).
+ * Entri yang tidak valid dilewati: kontak itu akan diminta verifikasi ulang.
+ */
+export async function importTrustedPeerKeys(account, list) {
+  const normalizedAccount = normalizeUsername(account)
+  if (!Array.isArray(list) || !list.length) return 0
+  const records = []
+  for (const entry of list) {
+    try {
+      const userId = normalizeUserId(entry?.user_id)
+      const username = normalizeUsername(entry?.username)
+      validatePublicKey(entry?.public_key)
+      records.push({
+        key: peerTrustKey(normalizedAccount, userId),
+        account: normalizedAccount,
+        userId,
+        username,
+        publicKey: entry.public_key,
+        updatedAt: entry.updated_at ?? null,
+      })
+    } catch {
+      // Abaikan entri rusak.
+    }
+  }
+  if (!records.length) return 0
+
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction(TRUST_STORE, 'readwrite')
+    const store = transaction.objectStore(TRUST_STORE)
+    for (const record of records) store.put(record)
+    await transactionResult(transaction)
+  } finally {
+    database.close()
+  }
+  PEER_KEY_STATUS_CACHE.clear()
+  return records.length
+}
+
+/**
+ * Jumlah identity tersimpan, dipisah antara hasil penautan dan buatan web lama
+ * (kontrak QR link §5.6).
+ */
+export async function inspectStoredIdentities() {
+  if (!globalThis.indexedDB) return { linked: 0, legacy: 0 }
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction(IDENTITY_STORE, 'readonly')
+    const records = await requestResult(transaction.objectStore(IDENTITY_STORE).getAll())
+    const linked = records.filter((record) => record?.source === LINKED_IDENTITY_SOURCE).length
+    return { linked, legacy: records.length - linked }
+  } finally {
+    database.close()
+  }
+}
+
+/** Hapus seluruh data E2EE lokal: IndexedDB `lechat-e2ee` + cache memori (§5.5). */
+export async function wipeE2eeData() {
+  IDENTITY_PROMISES.clear()
+  SESSION_KEYS.clear()
+  GROUP_KEYS.clear()
+  PEER_KEY_STATUS_CACHE.clear()
+  LATEST_GROUP_KEY_VERSIONS.clear()
+  GROUP_KEY_UPLOADS.length = 0
+  if (!globalThis.indexedDB) return
+
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(DATABASE_NAME)
+    let blockedTimer = null
+    request.onsuccess = () => {
+      window.clearTimeout(blockedTimer)
+      resolve()
+    }
+    request.onerror = () => {
+      window.clearTimeout(blockedTimer)
+      reject(request.error ?? new Error('Data kunci lokal gagal dihapus.'))
+    }
+    // Koneksi tab lain menahan penghapusan; permintaan tetap antre dan selesai
+    // begitu koneksi itu ditutup. Jangan blokir UI lebih dari beberapa detik.
+    request.onblocked = () => {
+      blockedTimer = window.setTimeout(resolve, 3000)
+    }
+  })
 }
 
 function peerTrustKey(account, userId) {
@@ -437,7 +582,7 @@ async function deriveSessionKey(ownIdentity, peerPublicKey) {
 export async function encryptDirectMessage({ text, from, to, toUserId }) {
   const sender = normalizeUsername(from)
   const recipient = normalizeUsername(to)
-  const identity = await ensureIdentityPublished(sender)
+  const identity = await getIdentity(sender)
   const peer = await getPeerKeyStatus({
     userId: toUserId,
     username: recipient,
@@ -486,7 +631,7 @@ export async function decryptDirectMessage({ message, currentUsername, peerUserI
   if (Number(message.encryption_version) !== 1) {
     throw new Error('Versi enkripsi pesan tidak didukung.')
   }
-  const identity = await ensureIdentityPublished(recipient)
+  const identity = await getIdentity(recipient)
   const peer = await getPeerKeyStatus({
     userId: isOwnMessage ? peerUserId : message.sender_id,
     username: isOwnMessage ? to : sender,
@@ -873,7 +1018,7 @@ async function fetchAndCacheGroupKey({ account, convId, version }) {
   const cacheKey = `${account}:${convId}:${resolvedVersion}`
   if (GROUP_KEYS.has(cacheKey)) return GROUP_KEYS.get(cacheKey)
 
-  const identity = await ensureIdentityPublished(account)
+  const identity = await getIdentity(account)
   const senderId = data.sender_id ?? data.sender_user_id
   if (!senderId) {
     throw new Error('Respons kunci grup tidak memiliki ID pengirim yang valid.')
@@ -965,7 +1110,7 @@ export async function createAndPublishGroupKey({ conversationId, keyVersion = 1,
   const version = Number(keyVersion) || 1
   const cacheKey = `${account}:${convId}:${version}`
 
-  const identity = await ensureIdentityPublished(account)
+  const identity = await getIdentity(account)
   const myUserId = getCurrentUserIdFromToken()
 
   // Generate 256-bit AES-GCM raw key (32 bytes)
@@ -1044,7 +1189,7 @@ export async function rewrapGroupKeyForMember({ conversationId, currentUsername,
   const record = await getGroupKeyRecord(account, convId, highestVersion)
   if (!record?.rawKey) return null
 
-  const identity = await ensureIdentityPublished(account)
+  const identity = await getIdentity(account)
   const rawKeyBytes = fromBase64(record.rawKey, 'stored_group_key')
 
   let recipientPublicKey

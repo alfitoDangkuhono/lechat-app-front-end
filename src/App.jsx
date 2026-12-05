@@ -1,94 +1,94 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import AuthLayout from './features/auth/components/AuthLayout'
-import { LoginPage, RegisterPage } from './features/auth'
+import { LinkDevicePage } from './features/auth'
 import {
   checkLogin,
-  loginUser,
   logoutUser,
-  registerUser,
+  revokeCurrentSessionQuietly,
 } from './features/auth/services/authService'
-import { clearAuthTokens, getAuthToken } from './features/auth/services/authTokenService'
-import { clearCachedCurrentUserProfile } from './features/profile'
+import { getAuthToken } from './features/auth/services/authTokenService'
+import { prepareLocalSession, wipeLocalSession } from './features/auth/services/localSessionService'
+import {
+  SESSION_ENDED_EVENT,
+  SESSION_END_REASONS,
+  sessionEndMessage,
+} from './features/auth/services/sessionEvents'
 import { Dashboard } from './features/chat'
 
 function App() {
-  const [authStatus, setAuthStatus] = useState(
-    () => (getAuthToken() ? 'checking' : 'unauthenticated'),
-  )
-  const [authPage, setAuthPage] = useState('login')
+  const [authStatus, setAuthStatus] = useState('checking')
   const [sessionCheckError, setSessionCheckError] = useState('')
   const [sessionCheckAttempt, setSessionCheckAttempt] = useState(0)
   const [authNotice, setAuthNotice] = useState('')
+  const [welcomeNotice, setWelcomeNotice] = useState('')
 
   useEffect(() => {
-    if (authStatus === 'unauthenticated') clearCachedCurrentUserProfile()
-  }, [authStatus])
-
-  useEffect(() => {
-    function handleSessionExpired() {
-      setAuthNotice('Sesi berakhir. Silakan masuk kembali.')
-      setAuthPage('login')
+    // Logout, sesi dicabut dari HP, kunci berubah, kunci lokal hilang, atau
+    // refresh gagal: hapus semua data lokal lalu kembali ke QR (§5.5).
+    async function handleSessionEnded(event) {
+      const reason = event.detail?.reason ?? SESSION_END_REASONS.EXPIRED
+      setAuthNotice(sessionEndMessage(reason))
+      setWelcomeNotice('')
       setAuthStatus('unauthenticated')
+      await wipeLocalSession()
     }
 
-    window.addEventListener('lechat:session-expired', handleSessionExpired)
-    return () => window.removeEventListener('lechat:session-expired', handleSessionExpired)
+    window.addEventListener(SESSION_ENDED_EVENT, handleSessionEnded)
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, handleSessionEnded)
   }, [])
 
   useEffect(() => {
     let isCurrent = true
-    const token = getAuthToken()
 
-    if (!token) {
-      return () => {
-        isCurrent = false
+    async function verify() {
+      const prepared = await prepareLocalSession({ revokeLegacySession: revokeCurrentSessionQuietly })
+      if (!isCurrent) return
+      if (prepared.notice) setAuthNotice(prepared.notice)
+      if (!prepared.hasSession) {
+        setAuthStatus('unauthenticated')
+        return
       }
+
+      const isValid = await checkLogin(getAuthToken())
+      if (!isCurrent) return
+      if (!isValid) {
+        await wipeLocalSession()
+        if (!isCurrent) return
+        setAuthNotice(sessionEndMessage(SESSION_END_REASONS.EXPIRED))
+      }
+      setAuthStatus(isValid ? 'authenticated' : 'unauthenticated')
     }
 
-    checkLogin(token)
-      .then((isValid) => {
-        if (isCurrent) {
-          setAuthStatus(isValid ? 'authenticated' : 'unauthenticated')
-        }
-      })
-      .catch((error) => {
-        if (isCurrent) {
-          setSessionCheckError(
-            error instanceof Error && error.message
-              ? error.message
-              : 'Sesi tidak dapat diverifikasi. Silakan coba lagi.',
-          )
-          setAuthStatus('check-error')
-        }
-      })
+    verify().catch((error) => {
+      if (!isCurrent) return
+      setSessionCheckError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Sesi tidak dapat diverifikasi. Silakan coba lagi.',
+      )
+      setAuthStatus('check-error')
+    })
 
     return () => {
       isCurrent = false
     }
   }, [sessionCheckAttempt])
 
-  async function handleLogin(credentials) {
-    await loginUser(credentials)
+  const handleLinked = useCallback((result) => {
     setAuthNotice('')
+    setWelcomeNotice(result?.username ? `Masuk sebagai @${result.username}.` : '')
     setAuthStatus('authenticated')
-  }
-
-  async function handleRegister(registration) {
-    await registerUser(registration)
-    setAuthNotice('')
-    setAuthStatus('authenticated')
-  }
+  }, [])
 
   async function handleLogout() {
+    let notice = sessionEndMessage(SESSION_END_REASONS.LOGOUT)
     try {
       await logoutUser()
-      setAuthNotice('')
     } catch (error) {
-      setAuthNotice(error instanceof Error && error.message
-        ? error.message
-        : 'Logout gagal. Token lokal telah dihapus.')
+      notice = error instanceof Error && error.message ? error.message : notice
     }
-    setAuthPage('login')
+    setAuthNotice(notice)
+    setWelcomeNotice('')
     setAuthStatus('unauthenticated')
   }
 
@@ -97,7 +97,7 @@ function App() {
       <AuthLayout
         kicker="MEMERIKSA SESI"
         title="Sebentar ya."
-        description="Kami sedang memverifikasi sesi akun Anda."
+        description="Kami sedang memverifikasi sesi akun kamu."
       >
         <div className="session-loading" role="status" aria-live="polite">
           <span className="session-loading-spinner" aria-hidden="true" />
@@ -128,13 +128,14 @@ function App() {
         <p className="auth-switch">
           <button
             type="button"
-            onClick={() => {
-              clearAuthTokens()
+            onClick={async () => {
+              await logoutUser().catch(() => {})
               setSessionCheckError('')
+              setAuthNotice('')
               setAuthStatus('unauthenticated')
             }}
           >
-            Kembali ke login
+            Keluar dan tautkan ulang
           </button>
         </p>
       </AuthLayout>
@@ -142,25 +143,10 @@ function App() {
   }
 
   if (authStatus !== 'authenticated') {
-    if (authPage === 'register') {
-      return (
-        <RegisterPage
-          onLogin={() => setAuthPage('login')}
-          onRegister={handleRegister}
-        />
-      )
-    }
-
-    return (
-      <LoginPage
-        onLogin={handleLogin}
-        onRegister={() => setAuthPage('register')}
-        notice={authNotice}
-      />
-    )
+    return <LinkDevicePage onLinked={handleLinked} notice={authNotice} />
   }
 
-  return <Dashboard onLogout={handleLogout} />
+  return <Dashboard onLogout={handleLogout} welcomeNotice={welcomeNotice} />
 }
 
 export default App

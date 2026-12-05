@@ -27,12 +27,12 @@ import {
   encryptGroupMessage,
   getOrFetchGroupKey,
   getServerGroupKeyVersion,
-  publishIdentity,
   rewrapGroupKeyForMember,
   rotateGroupKey,
   saveEncryptedMessage,
   trustPeerKey,
 } from '../services/e2eeService'
+import { endSession, SESSION_END_REASONS } from '../../auth/services/sessionEvents'
 import '../../../App.css'
 
 // Snapshot anggota grup terakhir per akun (kontrak penyelarasan W3): dipakai owner
@@ -333,7 +333,7 @@ async function playNotificationSound(audioContext) {
   oscillator.stop(now + 0.34)
 }
 
-function Dashboard({ onLogout }) {
+function Dashboard({ onLogout, welcomeNotice }) {
   const [chats, setChats] = useState([])
   const [contacts, setContacts] = useState([])
   const [groupMemberState, setGroupMemberState] = useState(null)
@@ -363,9 +363,10 @@ function Dashboard({ onLogout }) {
   const [profileLoadAttempt, setProfileLoadAttempt] = useState(0)
   const [isNewChatOpen, setIsNewChatOpen] = useState(false)
   const [isMediaOpen, setIsMediaOpen] = useState(false)
-  const [notice, setNotice] = useState('')
+  // Akun yang baru tertaut ditampilkan sekali, supaya pengguna sadar bila QR
+  // ternyata dipindai dari akun lain (kontrak QR link §8).
+  const [notice, setNotice] = useState(() => welcomeNotice ?? '')
   const [securityWarning, setSecurityWarning] = useState(null)
-  const [identityConflict, setIdentityConflict] = useState(null)
   const [keyTrustRevision, setKeyTrustRevision] = useState(0)
   const [groupKeyRefreshRev, setGroupKeyRefreshRev] = useState(0)
   const [pendingKeyRotations, setPendingKeyRotations] = useState(() => new Set())
@@ -497,6 +498,12 @@ function Dashboard({ onLogout }) {
       delete window.__lechatSimulateIncomingCall
     }
   }, [activeId])
+
+  useEffect(() => {
+    if (!welcomeNotice) return undefined
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 3500)
+    return undefined
+  }, [welcomeNotice])
 
   function showNotice(text) {
     window.clearTimeout(noticeTimer.current)
@@ -1006,16 +1013,15 @@ function Dashboard({ onLogout }) {
     if (!currentUsername) return undefined
 
     let isCurrent = true
+    // Web tidak pernah mengganti identity (kontrak QR link §5.4). Bila kunci di
+    // server berbeda, HP sudah mengganti kunci → keluar dan minta tautkan ulang.
     checkIdentityStatus(currentUsername)
       .then((status) => {
-        if (!isCurrent) return
-        if (status?.conflict) {
-          setIdentityConflict({ username: status.username })
-        } else {
-          setIdentityConflict(null)
-        }
+        if (isCurrent && status?.mismatch) endSession(SESSION_END_REASONS.IDENTITY_CHANGED)
       })
-      .catch(() => {})
+      .catch(() => {
+        // identity_missing sudah memicu endSession di e2eeService.
+      })
 
     return () => {
       isCurrent = false
@@ -1788,18 +1794,6 @@ function Dashboard({ onLogout }) {
     setMessage('')
   }
 
-  async function confirmDeviceIdentity() {
-    if (!currentUsername) return
-    try {
-      await publishIdentity(currentUsername)
-      setIdentityConflict(null)
-      setKeyTrustRevision((revision) => revision + 1)
-      showNotice('Kunci perangkat ini kini dipakai untuk akun Anda.')
-    } catch (error) {
-      showNotice(error.message || 'Kunci perangkat gagal dipublikasikan.')
-    }
-  }
-
   async function trustChangedPeerKey() {
     if (!securityWarning?.username || !securityWarning.userId || !securityWarning.publicKey) return
     try {
@@ -1942,21 +1936,6 @@ function Dashboard({ onLogout }) {
         onRetryMessage={retryPendingMessage}
         theme={theme}
       />
-      {identityConflict && (
-        <div className="identity-conflict-banner" role="alertdialog" aria-label="Konflik kunci E2EE">
-          <div className="identity-conflict-copy">
-            <strong>Kunci akun {identityConflict.username} terakhir diubah dari perangkat lain.</strong>
-            <span>
-              Pesan lama yang dienkripsi dengan kunci perangkat sebelumnya tidak akan dapat dibuka di sini,
-              dan lawan bicara akan diminta memverifikasi ulang. Gunakan kunci perangkat ini?
-            </span>
-          </div>
-          <button type="button" className="identity-conflict-primary" onClick={confirmDeviceIdentity}>
-            Ya, gunakan kunci perangkat ini
-          </button>
-          <button type="button" onClick={() => onLogout?.()}>Keluar</button>
-        </div>
-      )}
       {notice && <div className="chat-toast" role="status">{notice}</div>}
       {activeSidePanel && (
         <>

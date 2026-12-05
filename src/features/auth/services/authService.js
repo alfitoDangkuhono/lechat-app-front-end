@@ -4,8 +4,8 @@ import {
   clearAuthTokens,
   getAuthToken,
   getRefreshToken,
-  saveAuthTokens,
 } from './authTokenService'
+import { wipeLocalSession } from './localSessionService'
 
 function toAuthError(error, fallbackMessage) {
   if (!axios.isAxiosError(error)) {
@@ -19,12 +19,6 @@ function toAuthError(error, fallbackMessage) {
     ?? fallbackMessage
 
   return new Error(message, { cause: error })
-}
-
-function storeSession(response) {
-  const tokens = response.data?.data
-  saveAuthTokens(tokens?.token, tokens?.refresh_token)
-  return response.data
 }
 
 function verifySession(token) {
@@ -67,15 +61,6 @@ function isUnauthorizedHttpError(error) {
 function isUnauthorizedError(error) {
   const cause = axios.isAxiosError(error) ? error : error?.cause
   return axios.isAxiosError(cause) && [401, 419].includes(cause.response?.status)
-}
-
-export async function loginUser(credentials) {
-  try {
-    const response = await api.post('/sessions', credentials)
-    return storeSession(response)
-  } catch (error) {
-    throw toAuthError(error, 'Login gagal. Periksa email dan kata sandi Anda.')
-  }
 }
 
 export async function refreshAuthToken(refreshToken = getRefreshToken()) {
@@ -153,23 +138,22 @@ export async function checkLogin(token = getAuthToken()) {
   }
 }
 
+/**
+ * Keluar dari web: cabut seluruh sesi perangkat ini di server (`DELETE /sessions`)
+ * lalu hapus SEMUA data lokal, berhasil atau gagal (kontrak QR link §5.5).
+ */
 export async function logoutUser() {
   const token = getAuthToken()
   const refreshToken = getRefreshToken()
 
-  if (!token) {
-    clearAuthTokens()
-    return null
-  }
-
   try {
+    if (!token) return null
     try {
       const response = await api.delete('/sessions', {
         headers: {
           Authorization: `Bearer ${token}`,
         },
       })
-      clearAuthTokens()
       return response.data
     } catch (error) {
       if (!axios.isAxiosError(error) || error.response?.status !== 401 || !refreshToken) {
@@ -183,20 +167,23 @@ export async function logoutUser() {
           Authorization: `Bearer ${refreshedAccessToken}`,
         },
       })
-      clearAuthTokens()
       return response.data
     }
   } catch (error) {
-    clearAuthTokens()
-    throw toAuthError(error, 'Logout gagal. Silakan coba lagi.')
+    // 401 = sesi memang sudah tidak berlaku; tidak perlu dilaporkan.
+    if (isUnauthorizedError(error)) return null
+    throw toAuthError(error, 'Logout di server gagal, tetapi data di browser ini sudah dihapus.')
+  } finally {
+    await wipeLocalSession()
   }
 }
 
-export async function registerUser(registration) {
-  try {
-    const response = await api.post('/registers', registration)
-    return storeSession(response)
-  } catch (error) {
-    throw toAuthError(error, 'Pendaftaran gagal. Silakan coba lagi.')
-  }
+/** Cabut sesi token lama tanpa mengubah state lain (dipakai migrasi §5.6). */
+export async function revokeCurrentSessionQuietly() {
+  const token = getAuthToken()
+  if (!token) return
+  await api.delete('/sessions', {
+    headers: { Authorization: `Bearer ${token}` },
+    timeout: 5000,
+  })
 }
