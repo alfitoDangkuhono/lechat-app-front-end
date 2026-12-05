@@ -1,5 +1,6 @@
-# Production (Dokploy): service "web", container port 3000 -> set domain di Dokploy ke port 3000
-# Development: docker compose --profile dev up web-dev  -> http://localhost:5173
+# Production:  docker compose up -d --build            -> http://localhost:${APP_PORT}
+# Development: docker compose --profile dev up web-dev  -> http://localhost:${APP_PORT}
+# Di Dokploy, set domain service "web" ke port yang sama dengan APP_PORT.
 #
 # Semua konfigurasi diambil dari file .env di root project (lihat .env.example).
 # Di Dokploy, isi tab Environment -> Dokploy menuliskannya ke .env.
@@ -16,21 +17,23 @@ services:
         VITE_CALL_SIGNALING: ${VITE_CALL_SIGNALING:-}
         VITE_ICE_SERVERS: ${VITE_ICE_SERVERS:-}
         VITE_MOBILE_APP_URL: ${VITE_MOBILE_APP_URL:-}
-    expose:
-      - "3000"
+    environment:
+      PORT: ${APP_PORT:?APP_PORT belum diisi di .env}
+    ports:
+      - "${APP_PORT}:${APP_PORT}"
     restart: unless-stopped
 
   web-dev:
     profiles: ["dev"]
     image: node:22-alpine
     working_dir: /app
-    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port ${APP_PORT} --strictPort"
     env_file:
       - .env
     environment:
       VITE_USE_POLLING: "true"   # hot reload andal di Docker Desktop Windows
     ports:
-      - "${DEV_PORT}:5173"
+      - "${APP_PORT}:${APP_PORT}"
     volumes:
       - .:/app
       - node_modules:/app/node_modules

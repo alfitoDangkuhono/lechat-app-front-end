@@ -29,8 +29,10 @@ WORKDIR /app
 ENV NODE_ENV=production
 RUN npm install -g serve@14
 COPY --from=build /app/dist ./dist
-EXPOSE 3000
+# Port diambil dari APP_PORT (.env) lewat docker-compose.
+ENV PORT=5173
+EXPOSE ${PORT}
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1
+  CMD wget -qO- "http://127.0.0.1:${PORT}/" >/dev/null || exit 1
 # -s = SPA fallback ke index.html
-CMD ["serve", "-s", "dist", "-l", "tcp://0.0.0.0:3000"]
+CMD ["sh", "-c", "serve -s dist -l tcp://0.0.0.0:${PORT}"]
